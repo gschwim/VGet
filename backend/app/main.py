@@ -9,7 +9,10 @@ Endpoints:
   GET  /healthz            liveness
 """
 import asyncio
+import contextlib
 import json
+import logging
+import shutil
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -26,19 +29,95 @@ from .auth import (
 from .config import get_settings
 from .jobs import JobManager
 
+log = logging.getLogger("vget")
+
+
+def _settings_root_path() -> str:
+    return get_settings().normalized_root_path
+
+
+async def _cleanup_loop(manager: JobManager, interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await asyncio.to_thread(manager.cleanup)
+        except Exception:  # never let one bad sweep kill the loop
+            log.exception("job cleanup failed")
+
+
+def cleanup_interval(settings) -> float:
+    if settings.cleanup_interval_seconds > 0:
+        return float(settings.cleanup_interval_seconds)
+    return float(max(1, min(60, settings.job_ttl_seconds // 2)))
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    app.state.manager = JobManager(
+    manager = JobManager(
         settings.work_dir,
         asyncio.get_running_loop(),
         max_filesize_mb=settings.max_filesize_mb,
+        ttl_seconds=settings.job_ttl_seconds,
+        max_work_bytes=settings.max_work_bytes,
     )
-    yield
+    app.state.manager = manager
+    manager.startup_cleanup()
+
+    # yt-dlp needs a JavaScript runtime (deno) on PATH for YouTube.
+    if shutil.which("deno") is None:
+        log.warning("deno not found on PATH: YouTube extraction runs without a JS runtime")
+    else:
+        log.info("deno found at %s", shutil.which("deno"))
+
+    task = None
+    if settings.job_ttl_seconds > 0:
+        task = asyncio.create_task(_cleanup_loop(manager, cleanup_interval(settings)))
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title="VGet backend", lifespan=lifespan)
+
+
+class RootPathMiddleware:
+    """Set the ASGI root_path from VGET_ROOT_PATH (e.g. "/vget").
+
+    The reverse proxy strips the public prefix before forwarding, so routing is
+    unchanged; root_path only makes generated URLs right: /docs and /redoc load
+    <prefix>/openapi.json, the OpenAPI "servers" entry, and trailing-slash
+    redirects (Location: <prefix>/docs instead of /docs).
+
+    Done here rather than with uvicorn --root-path so it works however the app
+    is started, and rather than FastAPI(root_path=...), which is deprecated and
+    does not reach redirect URLs.
+    """
+
+    def __init__(self, app, root_path: str):
+        self.app = app
+        self.root_path = root_path
+
+    async def __call__(self, scope, receive, send):
+        if self.root_path and scope["type"] in ("http", "websocket"):
+            scope = dict(scope)
+            path = scope.get("path", "")
+            if not (path == self.root_path or path.startswith(self.root_path + "/")):
+                # Behave like uvicorn --root-path: the prefix goes in front of
+                # path, and routing strips it again via root_path. Starlette's
+                # trailing-slash redirect builds Location from path, so this is
+                # what keeps the prefix in those redirects.
+                scope["path"] = self.root_path + path
+                raw = scope.get("raw_path")
+                if raw is not None:
+                    scope["raw_path"] = self.root_path.encode() + raw
+            scope["root_path"] = self.root_path
+        await self.app(scope, receive, send)
+
 
 _settings = get_settings()
 app.add_middleware(
@@ -48,6 +127,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last = outermost, so root_path is set before anything else looks at it.
+app.add_middleware(RootPathMiddleware, root_path=_settings_root_path())
 
 
 def manager(request: Request) -> JobManager:
@@ -83,9 +164,24 @@ def auth_google(body: GoogleLogin, settings=Depends(get_settings)):
 def create_job(body: JobCreate, request: Request, user: str = Depends(get_current_user)):
     if not body.url.strip():
         raise HTTPException(status_code=400, detail="url is required")
-    job = manager(request).create(
-        body.url.strip(), user, cookies=body.cookies, fmt=body.format
-    )
+    m = manager(request)
+    # Disk cap: check usage, evict old finished jobs if needed, and create the
+    # job under one lock (ensure_capacity + create run in the same thread).
+    with m._capacity_lock:
+        ok, used = m.ensure_capacity()
+        if not ok:
+            cap = m.max_work_bytes
+            raise HTTPException(
+                status_code=507,
+                detail=(
+                    f"insufficient storage: download work directory holds {used} bytes, "
+                    f"limit is {cap} bytes, and no finished downloads can be removed "
+                    f"to make room; retry when running downloads finish"
+                ),
+            )
+        job = m.create(
+            body.url.strip(), user, cookies=body.cookies, fmt=body.format
+        )
     return {"jobId": job.id}
 
 
