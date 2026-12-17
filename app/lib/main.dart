@@ -12,7 +12,7 @@ import 'saver.dart';
 void main() => runApp(const VGetApp());
 
 /// Default backend URL. Override in the UI (Settings) at runtime.
-const _defaultBackend = 'http://localhost:8077';
+const _defaultBackend = 'http://vget.bitrail.com:8077';
 const _prefBackend = 'backendUrl';
 const _prefDownloadDir = 'downloadDir';
 const _prefCookieBrowser = 'cookieBrowser';
