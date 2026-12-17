@@ -23,7 +23,8 @@ Future<String> saveResult(ApiClient api, JobStatus job,
   }
   await dir.create(recursive: true);
 
-  final resp = await http.get(api.fileUri(job.jobId));
+  final resp =
+      await http.get(api.fileUri(job.jobId), headers: api.authHeaders);
   if (resp.statusCode != 200) {
     throw ApiException(resp.statusCode, resp.body);
   }
