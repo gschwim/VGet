@@ -41,15 +41,30 @@ class ApiException implements Exception {
   String toString() => 'HTTP $statusCode: $body';
 }
 
+/// Static gateway API key, baked in at build time:
+///   `flutter build <target> --dart-define=VGET_API_KEY=<key>`
+/// Empty (the default) means no X-API-Key header, for keyless local dev.
+const String vgetApiKey = String.fromEnvironment('VGET_API_KEY');
+
 /// Thin client for the VGet backend.
 class ApiClient {
   String baseUrl;
   String? token;
+  final String apiKey;
 
-  ApiClient(this.baseUrl, {this.token});
+  ApiClient(String baseUrl, {this.token, this.apiKey = vgetApiKey})
+      // Paths are joined as '$baseUrl/jobs'; drop trailing slashes so a
+      // '.../vget/' setting does not produce '.../vget//jobs'.
+      : baseUrl = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
 
-  Map<String, String> get _authHeader =>
-      token != null ? {'authorization': 'Bearer $token'} : const {};
+  /// Headers for every API request: session token (if any) and the gateway
+  /// API key (if built in).
+  Map<String, String> get authHeaders => {
+        if (token != null) 'authorization': 'Bearer $token',
+        if (apiKey.isNotEmpty) 'X-API-Key': apiKey,
+      };
+
+  Map<String, String> get _authHeader => authHeaders;
 
   Future<String> createJob(String url, {String? format, String? cookies}) async {
     final resp = await http.post(
