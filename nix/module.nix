@@ -10,7 +10,7 @@ let
   cfg = config.services.vget-backend;
   system = pkgs.stdenv.hostPlatform.system;
   vgetPkgs = nixpkgs.legacyPackages.${system};
-  python = vgetPkgs.python312.withPackages (ps: [ ps.pip ]);
+  python = vgetPkgs.python3.withPackages (ps: [ ps.pip ]);
   updateScript = vgetPkgs.writeShellApplication {
     name = "vget-yt-dlp-update";
     runtimeInputs = [

@@ -11,7 +11,7 @@
       # The backend package for one nixpkgs instance.
       mkBackend = pkgs:
         let
-          py = pkgs.python312;
+          py = pkgs.python3;
           # yt-dlp comes from the same nixpkgs as everything else. nixpkgs-unstable
           # is the packaged baseline. The NixOS module can overlay a newer PyPI
           # yt-dlp at runtime (see nix/README.md). To move the baseline, run
@@ -29,7 +29,7 @@
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "vget-backend";
-          version = pkgs.python312Packages.yt-dlp.version; # tracks the bundled yt-dlp
+          version = pkgs.python3Packages.yt-dlp.version; # tracks the bundled yt-dlp
           src = ./backend;
           nativeBuildInputs = [ pkgs.makeWrapper ];
           dontBuild = true;
@@ -45,7 +45,7 @@
               --set-default VGET_WORK_DIR /var/lib/vget
             runHook postInstall
           '';
-          passthru = { inherit pythonEnv; yt-dlp-version = pkgs.python312Packages.yt-dlp.version; };
+          passthru = { inherit pythonEnv; yt-dlp-version = pkgs.python3Packages.yt-dlp.version; };
           meta.mainProgram = "vget-backend";
         };
     in
@@ -79,11 +79,11 @@
           # Backend: FastAPI + yt-dlp + ffmpeg + deno (yt-dlp's JS runtime for YouTube)
           backend = pkgs.mkShell {
             buildInputs = with pkgs; [
-              python312
-              python312.pkgs.pip
-              python312.pkgs.virtualenv
-              python312.pkgs.pytest
-              python312.pkgs.httpx
+              python3
+              python3.pkgs.pip
+              python3.pkgs.virtualenv
+              python3.pkgs.pytest
+              python3.pkgs.httpx
               ffmpeg
               deno
             ];
