@@ -1,0 +1,51 @@
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/**'
+      - '.github/workflows/build-macos.yml'
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies and build macOS release
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build macos --release
+
+      - name: Package vget-macos.zip
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="app/build/macos/Build/Products/Release"
+          shopt -s nullglob
+          apps=("$RELEASE_DIR"/*.app)
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "Expected exactly one .app bundle in ${RELEASE_DIR}, found ${#apps[@]}"
+            ls -la "$RELEASE_DIR" || true
+            exit 1
+          fi
+          APP_PATH="${apps[0]}"
+          APP_NAME="$(basename "$APP_PATH")"
+          echo "Packaging ${APP_NAME} from ${APP_PATH}"
+          test -d "$APP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" vget-macos.zip
+          ls -lh vget-macos.zip
+
+      - name: Upload vget-macos artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vget-macos
+          path: vget-macos.zip
