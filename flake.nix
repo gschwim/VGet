@@ -20,9 +20,9 @@
             ps.fastapi
             ps.uvicorn
             ps.yt-dlp
-            ps.google-auth
             ps.requests
             ps.pyjwt
+            ps.cryptography
             ps.pydantic
             ps.pydantic-settings
           ]);

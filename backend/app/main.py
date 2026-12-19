@@ -1,12 +1,12 @@
 """VGet backend API.
 
 Endpoints:
-  POST /auth/google        exchange a Google ID token for a session JWT (allowlist-gated)
+  GET  /auth/me            current OIDC identity (email)
   POST /jobs               create a download job  -> {jobId}
   GET  /jobs/{id}          poll job status
   GET  /jobs/{id}/events   Server-Sent Events stream of progress
   GET  /jobs/{id}/file     download the produced media file
-  GET  /healthz            liveness
+  GET  /healthz            liveness (no auth)
 """
 import asyncio
 import contextlib
@@ -20,12 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .auth import (
-    check_allowlist,
-    get_current_user,
-    issue_session_token,
-    verify_google_id_token,
-)
+from .auth import get_current_user
 from .config import get_settings
 from .jobs import JobManager
 
@@ -136,10 +131,6 @@ def manager(request: Request) -> JobManager:
 
 
 # --- models ----------------------------------------------------------------
-class GoogleLogin(BaseModel):
-    id_token: str
-
-
 class JobCreate(BaseModel):
     url: str
     cookies: str | None = None
@@ -152,12 +143,9 @@ def healthz():
     return {"ok": True}
 
 
-@app.post("/auth/google")
-def auth_google(body: GoogleLogin, settings=Depends(get_settings)):
-    info = verify_google_id_token(body.id_token, settings)
-    email = info["email"]
-    check_allowlist(email, settings)
-    return {"token": issue_session_token(email, settings), "email": email}
+@app.get("/auth/me")
+def auth_me(user: str = Depends(get_current_user)):
+    return {"email": user}
 
 
 @app.post("/jobs")

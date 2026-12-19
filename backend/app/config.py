@@ -10,11 +10,19 @@ class Settings(BaseSettings):
     )
 
     # --- Auth ---
+    # DEV ONLY: skip OIDC so downloads can be tested without Authelia.
     dev_auth_bypass: bool = False
-    google_client_ids: str = ""
-    allowlist: str = ""
-    jwt_secret: str = "dev-insecure-change-me"
-    jwt_ttl_seconds: int = 3600
+    # Authelia (or other OIDC) issuer. Discovery is fetched from
+    # {issuer}/.well-known/openid-configuration.
+    oidc_issuer: str = "https://passkey.bitrail.com"
+    # Expected audience / client_id (`aud` or `client_id` claim).
+    oidc_audience: str = "vget"
+    # Comma-separated groups; caller must belong to at least one.
+    oidc_allowed_groups: str = "vget,admins"
+    # How long a successful /userinfo response is reused for the same token.
+    oidc_userinfo_cache_seconds: int = 30
+    # JWKS / discovery cache lifetime.
+    oidc_jwks_cache_seconds: int = 3600
 
     # --- Reverse proxy ---
     # Public path prefix that the reverse proxy strips before forwarding, e.g.
@@ -48,16 +56,16 @@ class Settings(BaseSettings):
         return f"/{p}" if p else ""
 
     @property
-    def allowed_emails(self) -> set[str]:
-        return {e.strip().lower() for e in self.allowlist.split(",") if e.strip()}
-
-    @property
-    def accepted_client_ids(self) -> list[str]:
-        return [c.strip() for c in self.google_client_ids.split(",") if c.strip()]
+    def allowed_groups(self) -> set[str]:
+        return {g.strip() for g in self.oidc_allowed_groups.split(",") if g.strip()}
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()] or ["*"]
+
+    @property
+    def oidc_issuer_normalized(self) -> str:
+        return self.oidc_issuer.strip().rstrip("/")
 
 
 @lru_cache

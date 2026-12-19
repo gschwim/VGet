@@ -11,26 +11,59 @@ built with **Flutter** clients talking to a **yt-dlp** backend.
 ```
 Flutter client (macOS / web / iOS / Android)
   • URL input + progress + result
-  • Google Sign-In  -> backend session token
+  • Authelia OIDC (Authorization Code + PKCE S256) at passkey.bitrail.com
   • Cookie capture (per-platform) for authenticated media
-        |  HTTPS (REST + SSE)
-        v   Internet -> Nginx (TLS, rate-limit) -> Docker
-Backend (FastAPI + yt-dlp + ffmpeg, in Docker)
-  • verify Google ID token + email allowlist
+        |  HTTPS (REST + SSE)  Authorization: Bearer <access_token>
+        v   Internet -> Nginx (TLS, rate-limit) -> backend
+Backend (FastAPI + yt-dlp + ffmpeg)
+  • verify Authelia access tokens (JWT via JWKS, or opaque token via /userinfo)
+  • require group vget or admins
   • run download jobs, stream progress, serve the file
   • cookies used per-job then deleted; never persisted
 ```
 
-See the approved design notes in
-`~/.claude/plans/assess-the-code-here-sleepy-thimble.md`.
+## Auth (Authelia 4.39)
+
+Issuer: `https://passkey.bitrail.com`  
+Client: public PKCE client `vget` (`require_pkce`, `S256`, scopes
+`openid profile email groups offline_access`).
+
+**What Authelia 4.39 emits**
+
+- Access tokens are **opaque by default** (`access_token_signed_response_alg = none`),
+  typically `authelia_at_…`. They are not JWTs unless the client is configured
+  with a signing algorithm.
+- ID tokens are RS256 JWTs with the minimal OIDC claims. In 4.39, `groups`,
+  `email`, and `preferred_username` are **not** in the ID token unless a claims
+  policy adds them.
+- With the `groups` scope, group membership is returned by
+  `GET /api/oidc/userinfo` using the access token.
+
+**Backend verification**
+
+1. Compact JWT → verify RS256 via issuer JWKS (`iss`, `exp`, `aud` or `client_id`).
+2. If the JWT already has `groups`, authorize from the token.
+3. Opaque access token, or JWT without `groups` → ` /api/oidc/userinfo` with a
+   short TTL cache (default 30s).
+4. Caller must be in `vget` or `admins`.
+
+`VGET_DEV_AUTH_BYPASS=true` skips this for local testing. `GET /healthz` needs no auth.
+
+Environment: `VGET_OIDC_ISSUER` (default `https://passkey.bitrail.com`),
+`VGET_OIDC_AUDIENCE` (default `vget`), `VGET_OIDC_ALLOWED_GROUPS` (default `vget,admins`).
+
+The Flutter client persists `access_token`, `refresh_token`, `id_token`, and
+`expires_at`, refreshes with `offline_access` before expiry and once on HTTP 401,
+and still sends `X-API-Key` when built with `--dart-define=VGET_API_KEY=...`.
 
 ## Repo layout
 
 | Path        | What |
 |-------------|------|
 | `backend/`  | FastAPI service wrapping yt-dlp; Dockerfile + docker-compose |
-| `app/`      | Flutter client (added in Phase 1 client step) |
-| `flake.nix` | Nix dev shells: `backend` (Python) and `flutter` |
+| `app/`      | Flutter client |
+| `nix/`      | NixOS module for the backend service |
+| `flake.nix` | Nix packages, checks, and dev shells (`backend`, `flutter`) |
 
 ## Quick start (backend)
 
@@ -50,8 +83,5 @@ curl -OJ localhost:8000/jobs/<jobId>/file      # download the result
 
 ## Status
 
-- **Phase 1 (in progress):** public media, macOS + web. Backend job pipeline + auth gate
-  (Google login stubbed behind `VGET_DEV_AUTH_BYPASS` until a Google OAuth client exists).
-- **Phase 2:** authenticated media (Instagram / Facebook / X) via per-platform cookie
-  capture forwarded per-job.
-- **Phase 3:** mobile polish + web browser-extension for authenticated web.
+- Backend job pipeline with Authelia OIDC bearer auth (dev bypass for local runs).
+- Flutter client: passkey sign-in, token refresh, cookie capture for authenticated media.
