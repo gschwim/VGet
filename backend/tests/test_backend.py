@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 def _fresh_app(monkeypatch, tmp_path, **env):
     for k in ("VGET_ROOT_PATH", "VGET_JOB_TTL_SECONDS", "VGET_CLEANUP_INTERVAL_SECONDS",
               "VGET_MAX_WORK_BYTES", "VGET_OIDC_ISSUER", "VGET_OIDC_AUDIENCE",
-              "VGET_OIDC_ALLOWED_GROUPS"):
+              "VGET_OIDC_ALLOWED_GROUPS", "VGET_YTDLP_DIR"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VGET_WORK_DIR", str(tmp_path / "work"))
     monkeypatch.setenv("VGET_DEV_AUTH_BYPASS", "true")
@@ -31,7 +31,9 @@ def _fresh_app(monkeypatch, tmp_path, **env):
 def test_root_path_default_empty(monkeypatch, tmp_path):
     main = _fresh_app(monkeypatch, tmp_path)
     with TestClient(main.app) as c:
-        assert c.get("/healthz").json() == {"ok": True}
+        body = c.get("/healthz").json()
+        assert body["ok"] is True
+        assert body["yt_dlp_version"]
         spec = c.get("/openapi.json").json()
         assert spec.get("servers", [{"url": ""}])[0]["url"] in ("", "/")
 
@@ -320,3 +322,83 @@ def test_disk_cap_under_cap_evicts_nothing(monkeypatch, tmp_path):
         assert m.get("a" * 32) is not None
         _SlowDownload.release.set()
         _wait_finished(m.get(r.json()["jobId"]))
+
+
+def test_healthz_includes_yt_dlp_version(monkeypatch, tmp_path):
+    import yt_dlp
+
+    main = _fresh_app(monkeypatch, tmp_path)
+    with TestClient(main.app) as c:
+        body = c.get("/healthz").json()
+        assert body["ok"] is True
+        assert body["yt_dlp_version"] == yt_dlp.version.__version__
+
+
+def test_apply_ytdlp_dir_prepends_existing_overlay(monkeypatch, tmp_path):
+    import sys
+
+    from app.ytdlp_path import apply_ytdlp_dir
+
+    overlay = tmp_path / "overlay"
+    (overlay / "yt_dlp").mkdir(parents=True)
+    (overlay / "yt_dlp" / "__init__.py").write_text("")
+    monkeypatch.setattr(sys, "path", ["sentinel"] + sys.path)
+    resolved = apply_ytdlp_dir(str(overlay))
+    assert resolved == str(overlay.resolve())
+    assert sys.path[0] == str(overlay.resolve())
+
+
+@pytest.mark.parametrize("setup", ["unset", "empty", "missing", "no-package"])
+def test_apply_ytdlp_dir_falls_back_when_overlay_unusable(monkeypatch, tmp_path, setup):
+    import sys
+
+    from app.ytdlp_path import apply_ytdlp_dir
+
+    monkeypatch.delenv("VGET_YTDLP_DIR", raising=False)
+    before = list(sys.path)
+    if setup == "empty":
+        monkeypatch.setenv("VGET_YTDLP_DIR", "  ")
+        assert apply_ytdlp_dir() is None
+    elif setup == "missing":
+        assert apply_ytdlp_dir(str(tmp_path / "does-not-exist")) is None
+    elif setup == "no-package":
+        empty = tmp_path / "empty-overlay"
+        empty.mkdir()
+        assert apply_ytdlp_dir(str(empty)) is None
+    else:
+        assert apply_ytdlp_dir() is None
+    assert sys.path == before
+
+
+def test_vget_ytdlp_dir_overlay_used_at_import(tmp_path):
+    """Fresh interpreter: overlay on VGET_YTDLP_DIR wins over the packaged yt-dlp."""
+    import subprocess
+    import sys
+
+    overlay = tmp_path / "overlay"
+    pkg = overlay / "yt_dlp"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("from .version import __version__\n")
+    (pkg / "version.py").write_text('__version__ = "2099.01.01"\n')
+
+    env = os.environ.copy()
+    env["VGET_YTDLP_DIR"] = str(overlay)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from app.ytdlp_path import apply_ytdlp_dir; apply_ytdlp_dir(); "
+            "import yt_dlp, yt_dlp.version, sys; "
+            "print(yt_dlp.version.__version__); print(yt_dlp.__file__); print(sys.path[0])",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
+    version, loaded_from, sys_path0 = proc.stdout.strip().splitlines()
+    assert version == "2099.01.01"
+    assert str(overlay.resolve()) in loaded_from
+    assert sys_path0 == str(overlay.resolve())

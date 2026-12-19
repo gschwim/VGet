@@ -13,9 +13,9 @@
         let
           py = pkgs.python312;
           # yt-dlp comes from the same nixpkgs as everything else. nixpkgs-unstable
-          # tracks yt-dlp releases within days, and yt-dlp needs to stay current
-          # for YouTube. To update it, run `nix flake update nixpkgs` and rebuild.
-          # To move yt-dlp alone, override this package (see nix/README.md).
+          # is the packaged baseline. The NixOS module can overlay a newer PyPI
+          # yt-dlp at runtime (see nix/README.md). To move the baseline, run
+          # `nix flake update nixpkgs` and rebuild, or override this package.
           pythonEnv = py.withPackages (ps: [
             ps.fastapi
             ps.uvicorn
@@ -112,7 +112,7 @@
         };
       })
     // {
-      nixosModules.default = import ./nix/module.nix { inherit self; };
+      nixosModules.default = import ./nix/module.nix { inherit self nixpkgs; };
       nixosModules.vget-backend = self.nixosModules.default;
     };
 }

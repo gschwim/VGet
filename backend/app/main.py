@@ -23,6 +23,10 @@ from pydantic import BaseModel
 from .auth import get_current_user
 from .config import get_settings
 from .jobs import JobManager
+from .ytdlp_path import apply_ytdlp_dir
+
+apply_ytdlp_dir()
+import yt_dlp
 
 log = logging.getLogger("vget")
 
@@ -58,6 +62,8 @@ async def lifespan(app: FastAPI):
     )
     app.state.manager = manager
     manager.startup_cleanup()
+
+    log.info("yt-dlp %s (%s)", yt_dlp.version.__version__, yt_dlp.__file__)
 
     # yt-dlp needs a JavaScript runtime (deno) on PATH for YouTube.
     if shutil.which("deno") is None:
@@ -140,7 +146,7 @@ class JobCreate(BaseModel):
 # --- routes ----------------------------------------------------------------
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    return {"ok": True, "yt_dlp_version": yt_dlp.version.__version__}
 
 
 @app.get("/auth/me")

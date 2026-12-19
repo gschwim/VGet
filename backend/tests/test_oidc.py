@@ -69,6 +69,7 @@ def _fresh_app(monkeypatch, tmp_path, **env):
         "VGET_OIDC_AUDIENCE",
         "VGET_OIDC_ALLOWED_GROUPS",
         "VGET_DEV_AUTH_BYPASS",
+        "VGET_YTDLP_DIR",
     ):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VGET_WORK_DIR", str(tmp_path / "work"))
@@ -120,7 +121,9 @@ def test_healthz_unauthenticated(monkeypatch, tmp_path):
     with TestClient(main.app) as c:
         r = c.get("/healthz")
         assert r.status_code == 200
-        assert r.json() == {"ok": True}
+        body = r.json()
+        assert body["ok"] is True
+        assert body["yt_dlp_version"]
 
 
 def test_missing_bearer_token(monkeypatch, tmp_path):
@@ -303,7 +306,9 @@ def test_dev_auth_bypass(monkeypatch, tmp_path):
 def test_dev_auth_bypass_healthz(monkeypatch, tmp_path):
     main, _, _ = _fresh_app(monkeypatch, tmp_path, VGET_DEV_AUTH_BYPASS="true")
     with TestClient(main.app) as c:
-        assert c.get("/healthz").json() == {"ok": True}
+        body = c.get("/healthz").json()
+        assert body["ok"] is True
+        assert body["yt_dlp_version"]
 
 
 def test_default_oidc_settings(monkeypatch):
