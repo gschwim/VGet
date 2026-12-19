@@ -112,7 +112,7 @@
         };
       })
     // {
-      nixosModules.default = import ./nix/module.nix { inherit self mkBackend; };
+      nixosModules.default = import ./nix/module.nix { inherit self; };
       nixosModules.vget-backend = self.nixosModules.default;
     };
 }

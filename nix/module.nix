@@ -1,6 +1,9 @@
 # NixOS module: VGet backend (FastAPI + yt-dlp) as a system service.
 # Imported by flake.nix as nixosModules.default. See nix/README.md.
-{ self, mkBackend }:
+# The default package is VGet's own flake build (pinned nixpkgs-unstable),
+# not a rebuild from the consuming host's pkgs. Hosts may still override
+# services.vget-backend.package.
+{ self }:
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.vget-backend;
@@ -11,9 +14,14 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = mkBackend pkgs;
-      defaultText = lib.literalExpression "vget.packages.\${pkgs.system}.vget-backend";
-      description = "Backend package (Python env + ffmpeg + deno on PATH).";
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.vget-backend;
+      defaultText = lib.literalExpression "vget.packages.\${pkgs.stdenv.hostPlatform.system}.vget-backend";
+      description = ''
+        Backend package (Python env + ffmpeg + deno on PATH).
+        Defaults to VGet's flake package built from its pinned nixpkgs-unstable,
+        so yt-dlp stays current even when the consuming host tracks a stable
+        NixOS channel. Override this option to supply a different package.
+      '';
     };
 
     listenAddress = lib.mkOption {
