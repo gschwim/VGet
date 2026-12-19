@@ -114,6 +114,6 @@ The packaged yt-dlp version is also available as
 If yt-dlp has to move alone without the timer, override the package on the host:
 
 ```nix
-services.vget-backend.package = pkgs.python312.pkgs.callPackage ... # or override
+services.vget-backend.package = pkgs.python3.pkgs.callPackage ... # or override
 services.vget-backend.autoUpdateYtDlp.enable = false;
 ```
