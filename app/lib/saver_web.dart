@@ -1,8 +1,6 @@
 // ignore_for_file: deprecated_member_use, avoid_web_libraries_in_flutter
 import 'dart:html' as html;
 
-import 'package:http/http.dart' as http;
-
 import 'api.dart';
 
 /// On web, fetch the file with the API headers (a browser navigation started by
@@ -10,8 +8,7 @@ import 'api.dart';
 /// download. [downloadDir] is ignored — the browser controls where downloads land.
 Future<String> saveResult(ApiClient api, JobStatus job,
     {String? downloadDir}) async {
-  final resp =
-      await http.get(api.fileUri(job.jobId), headers: api.authHeaders);
+  final resp = await api.getFile(job.jobId);
   if (resp.statusCode != 200) {
     throw ApiException(resp.statusCode, resp.body);
   }

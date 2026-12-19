@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'api.dart';
@@ -23,8 +22,7 @@ Future<String> saveResult(ApiClient api, JobStatus job,
   }
   await dir.create(recursive: true);
 
-  final resp =
-      await http.get(api.fileUri(job.jobId), headers: api.authHeaders);
+  final resp = await api.getFile(job.jobId);
   if (resp.statusCode != 200) {
     throw ApiException(resp.statusCode, resp.body);
   }

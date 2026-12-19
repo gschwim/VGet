@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart';
+import 'auth_controller.dart';
 import 'cookies.dart';
 import 'saver.dart';
 
@@ -37,7 +38,8 @@ const _cookieBrowserLabels = <String, String>{
 };
 
 class VGetApp extends StatelessWidget {
-  const VGetApp({super.key});
+  final AuthController? auth;
+  const VGetApp({super.key, this.auth});
 
   // One Dark (Atom) palette
   static const _bg = Color(0xFF282C34);
@@ -82,13 +84,14 @@ class VGetApp extends StatelessWidget {
           foregroundColor: _fg,
         ),
       ),
-      home: const HomePage(),
+      home: AuthGate(auth: auth),
     );
   }
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  final AuthController auth;
+  const HomePage({super.key, required this.auth});
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -101,7 +104,7 @@ class _HomePageState extends State<HomePage> {
   String? _defaultDownloadPath; // resolved OS Downloads folder, for display
   String _cookieBrowser = 'auto'; // glom cookies from this browser
   bool _cookiesSent = false; // whether the last job actually forwarded cookies
-  late ApiClient _api = ApiClient(_backendUrl);
+  late ApiClient _api = ApiClient(_backendUrl, auth: widget.auth);
 
   Timer? _poll;
   JobStatus? _job;
@@ -123,7 +126,7 @@ class _HomePageState extends State<HomePage> {
       _downloadDir = prefs.getString(_prefDownloadDir);
       _defaultDownloadPath = defaultPath;
       _cookieBrowser = prefs.getString(_prefCookieBrowser) ?? 'auto';
-      _api = ApiClient(_backendUrl);
+      _api = ApiClient(_backendUrl, auth: widget.auth);
     });
   }
 
@@ -149,7 +152,7 @@ class _HomePageState extends State<HomePage> {
           ? null
           : downloadDir;
       _cookieBrowser = cookieBrowser;
-      _api = ApiClient(_backendUrl);
+      _api = ApiClient(_backendUrl, auth: widget.auth);
     });
   }
 
@@ -262,6 +265,21 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(
         title: const Text('VGet'),
         actions: [
+          if (widget.auth.email != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Center(
+                child: Text(
+                  widget.auth.email!,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ),
+          IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: _busy ? null : () => widget.auth.signOut(),
+          ),
           IconButton(
             tooltip: 'Settings',
             icon: const Icon(Icons.settings),
@@ -511,6 +529,120 @@ class _SettingsDialogState extends State<_SettingsDialog> {
           child: const Text('Save'),
         ),
       ],
+    );
+  }
+}
+
+/// Restores a persisted OIDC session, then shows sign-in or the downloader.
+class AuthGate extends StatefulWidget {
+  final AuthController? auth;
+  const AuthGate({super.key, this.auth});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  late final AuthController _auth = widget.auth ?? AuthController();
+
+  @override
+  void initState() {
+    super.initState();
+    _auth.addListener(_onAuth);
+    _auth.restore();
+  }
+
+  @override
+  void dispose() {
+    _auth.removeListener(_onAuth);
+    super.dispose();
+  }
+
+  void _onAuth() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_auth.ready) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (!_auth.signedIn) {
+      return SignInPage(auth: _auth);
+    }
+    return HomePage(auth: _auth);
+  }
+}
+
+class SignInPage extends StatelessWidget {
+  final AuthController auth;
+  const SignInPage({super.key, required this.auth});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('VGet')),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Sign in to download',
+                  style: Theme.of(context).textTheme.titleLarge,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Use your Bitrail passkey. Access is limited to the vget '
+                  'and admins groups.',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: auth.busy ? null : auth.signIn,
+                  icon: auth.busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.key),
+                  label: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(auth.busy ? 'Waiting for Authelia…' : 'Sign in with Passkey'),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  auth.signedIn
+                      ? 'Signed in as ${auth.email ?? 'unknown user'}'
+                      : 'Not signed in',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (auth.error != null) ...[
+                  const SizedBox(height: 16),
+                  Card(
+                    color: Theme.of(context).colorScheme.errorContainer,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: SelectableText(auth.error!),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

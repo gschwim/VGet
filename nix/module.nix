@@ -48,9 +48,11 @@ in
       default = null;
       example = "/etc/vget/backend.env";
       description = ''
-        File with secrets and auth settings, readable by root only (mode 0400/0600),
-        e.g. VGET_JWT_SECRET=..., VGET_GOOGLE_CLIENT_IDS=..., VGET_ALLOWLIST=...
-        Loaded by systemd, never copied into the Nix store.
+        Optional file with extra auth overrides, readable by root only (mode 0400/0600),
+        e.g. VGET_OIDC_ISSUER=..., VGET_OIDC_AUDIENCE=..., VGET_OIDC_ALLOWED_GROUPS=...
+        Loaded by systemd, never copied into the Nix store. OIDC defaults do not
+        require secrets: the backend verifies Authelia tokens via discovery/JWKS
+        and /userinfo.
       '';
     };
 
@@ -58,13 +60,14 @@ in
       type = lib.types.bool;
       default = false;
       description = ''
-        VGET_DEV_AUTH_BYPASS. true disables the backend's own Google login and
-        session JWT check, so every caller is treated as the dev user.
-        Supported in production only when the backend is bound to loopback
-        (listenAddress = "127.0.0.1", port 8077) and reached strictly through
-        nginx on the same host, whose X-API-Key gate on api.bitrail.com is then
-        the access control (the current VGet app does not do Google login).
-        Keep false if the port is reachable from anywhere else.
+        VGET_DEV_AUTH_BYPASS. true disables OIDC bearer-token checks, so every
+        caller is treated as the dev user. Supported in production only when
+        the backend is bound to loopback (listenAddress = "127.0.0.1", port 8077)
+        and reached strictly through nginx on the same host, whose X-API-Key
+        gate on api.bitrail.com is then the access control.
+        Keep false if the port is reachable from anywhere else. Once the
+        Flutter client sends Authelia access tokens, leave this false so the
+        backend enforces group membership.
       '';
     };
 
@@ -100,6 +103,33 @@ in
       description = "Comma-separated CORS origins (VGET_CORS_ORIGINS).";
     };
 
+    oidcIssuer = lib.mkOption {
+      type = lib.types.str;
+      default = "https://passkey.bitrail.com";
+      description = ''
+        Authelia (OIDC) issuer (VGET_OIDC_ISSUER). Discovery is read from
+        {issuer}/.well-known/openid-configuration; JWTs are verified with the
+        issuer JWKS (RS256). Opaque Authelia 4.39 access tokens are resolved
+        via /api/oidc/userinfo.
+      '';
+    };
+
+    oidcAudience = lib.mkOption {
+      type = lib.types.str;
+      default = "vget";
+      description = "Expected OIDC audience / client_id (VGET_OIDC_AUDIENCE).";
+    };
+
+    oidcAllowedGroups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "vget" "admins" ];
+      description = ''
+        Groups allowed to use VGet (VGET_OIDC_ALLOWED_GROUPS). The caller must
+        belong to at least one. Authelia 4.39 exposes groups at userinfo when
+        the groups scope is granted.
+      '';
+    };
+
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -121,8 +151,8 @@ in
         message = "services.vget-backend: devAuthBypass = true is only allowed on loopback (listenAddress 127.0.0.1 or ::1), behind the nginx X-API-Key gate.";
       }
       {
-        assertion = cfg.devAuthBypass || cfg.environmentFile != null;
-        message = "services.vget-backend: set environmentFile (JWT secret, Google client IDs, allowlist) or explicitly enable devAuthBypass for testing.";
+        assertion = cfg.oidcIssuer != "" && cfg.oidcAudience != "";
+        message = "services.vget-backend: oidcIssuer and oidcAudience must be non-empty.";
       }
     ];
 
@@ -141,6 +171,9 @@ in
         VGET_MAX_FILESIZE_MB = toString cfg.maxFilesizeMb;
         VGET_MAX_WORK_BYTES = toString cfg.maxWorkBytes;
         VGET_CORS_ORIGINS = cfg.corsOrigins;
+        VGET_OIDC_ISSUER = cfg.oidcIssuer;
+        VGET_OIDC_AUDIENCE = cfg.oidcAudience;
+        VGET_OIDC_ALLOWED_GROUPS = lib.concatStringsSep "," cfg.oidcAllowedGroups;
         # yt-dlp cache (challenge solver etc.) under the state dir.
         XDG_CACHE_HOME = "/var/lib/vget/cache";
         HOME = "/var/lib/vget";

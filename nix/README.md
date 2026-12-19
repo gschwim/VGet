@@ -12,9 +12,14 @@
     listenAddress = "127.0.0.1";      # default; web01 nginx proxies /vget/ to 127.0.0.1:8077
     port = 8077;
     rootPath = "/vget";               # nginx strips /vget before proxying
-    # Production on web01, behind nginx's X-API-Key gate on loopback only:
-    devAuthBypass = true;             # the app has no Google login; the API key is the access control
-    # Otherwise set environmentFile instead and leave devAuthBypass = false:
+    # Production: Authelia OIDC (defaults shown). Leave devAuthBypass false
+    # so the backend verifies Bearer tokens and group membership.
+    oidcIssuer = "https://passkey.bitrail.com";
+    oidcAudience = "vget";
+    oidcAllowedGroups = [ "vget" "admins" ];
+    # Loopback + nginx X-API-Key only, for cutover / testing:
+    # devAuthBypass = true;
+    # Optional extra env overrides:
     # environmentFile = "/etc/vget/backend.env";  # root-only, mode 0600
     jobTtlSeconds = 3600;
     maxWorkBytes = 8589934592;        # default 8 GiB cap on /var/lib/vget/work; 0 disables
@@ -22,16 +27,16 @@
 }
 ```
 
-`/etc/vget/backend.env` (never committed, store the values in KeePass):
+`/etc/vget/backend.env` (optional; never committed):
 
 ```
-VGET_JWT_SECRET=<long random string>
-VGET_GOOGLE_CLIENT_IDS=<google oauth client id>
-VGET_ALLOWLIST=<comma-separated emails>
+VGET_OIDC_ISSUER=https://passkey.bitrail.com
+VGET_OIDC_AUDIENCE=vget
+VGET_OIDC_ALLOWED_GROUPS=vget,admins
 ```
 
-The module refuses to evaluate unless `environmentFile` is set or
-`devAuthBypass = true` is set explicitly.
+OIDC verification does not need a client secret: Authelia client `vget` is
+public (PKCE). The backend accepts `Authorization: Bearer <access_token>`.
 
 `devAuthBypass = true` turns the backend's own login off. It is supported in
 production only on loopback: the backend listens on `127.0.0.1:8077` on web01,
@@ -46,8 +51,9 @@ non-loopback `listenAddress`.
   cache in `/var/lib/vget/cache`.
 - Runs the `vget-backend` package (`packages.default`), which puts ffmpeg and deno
   on PATH. deno is the JavaScript runtime yt-dlp uses for YouTube.
-- Sets `VGET_ROOT_PATH`, `VGET_DEV_AUTH_BYPASS` (default false), TTL, max file size,
-  the work-dir disk cap (`VGET_MAX_WORK_BYTES`, default 8 GiB), CORS.
+- Sets `VGET_ROOT_PATH`, `VGET_DEV_AUTH_BYPASS` (default false), OIDC issuer /
+  audience / allowed groups, TTL, max file size, the work-dir disk cap
+  (`VGET_MAX_WORK_BYTES`, default 8 GiB), CORS.
 - Hardening: NoNewPrivileges, ProtectSystem=strict, ProtectHome, PrivateTmp,
   empty capability set, restricted address families. MemoryDenyWriteExecute is
   deliberately not set because deno's V8 needs JIT memory.

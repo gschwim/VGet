@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 
 def _fresh_app(monkeypatch, tmp_path, **env):
     for k in ("VGET_ROOT_PATH", "VGET_JOB_TTL_SECONDS", "VGET_CLEANUP_INTERVAL_SECONDS",
-              "VGET_MAX_WORK_BYTES"):
+              "VGET_MAX_WORK_BYTES", "VGET_OIDC_ISSUER", "VGET_OIDC_AUDIENCE",
+              "VGET_OIDC_ALLOWED_GROUPS"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VGET_WORK_DIR", str(tmp_path / "work"))
     monkeypatch.setenv("VGET_DEV_AUTH_BYPASS", "true")

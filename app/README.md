@@ -1,16 +1,23 @@
-# vget
+# VGet Flutter client
 
-A new Flutter project.
+Cross-platform downloader UI. Sign in with Authelia at
+`https://passkey.bitrail.com` (public PKCE client `vget`), then talk to the
+backend with `Authorization: Bearer <access_token>`.
 
-## Getting Started
+## Auth
 
-This project is a starting point for a Flutter application.
+- Authorization Code + PKCE (`S256`)
+- Scopes: `openid profile email groups offline_access`
+- Desktop: system browser + loopback `http://127.0.0.1:8765/callback`
+- Mobile: `vget://auth/callback`
+- Web: redirect back to the app URL (register that URI on the Authelia client,
+  or pass `--dart-define=VGET_OIDC_REDIRECT_URI=...`)
+- Tokens (`access_token`, `refresh_token`, `id_token`, `expires_at`) are stored
+  and refreshed silently before expiry and once after HTTP 401
+- Optional gateway key: `--dart-define=VGET_API_KEY=...` still sends `X-API-Key`
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```bash
+flutter pub get
+flutter run -d chrome
+flutter build web
+```
