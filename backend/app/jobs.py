@@ -12,6 +12,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from .ytdlp_path import apply_ytdlp_dir
+
+apply_ytdlp_dir()
 import yt_dlp
 
 # Sentinel pushed to a job's event queue to close the SSE stream.

@@ -1,9 +1,92 @@
 # NixOS module: VGet backend (FastAPI + yt-dlp) as a system service.
 # Imported by flake.nix as nixosModules.default. See nix/README.md.
-{ self, mkBackend }:
+# The default package is VGet's own flake build (pinned nixpkgs-unstable).
+# Hosts may still override services.vget-backend.package.
+# autoUpdateYtDlp overlays a newer PyPI yt-dlp under the service state dir
+# without rebuilding NixOS; Python and pip come from VGet's nixpkgs-unstable.
+{ self, nixpkgs }:
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.vget-backend;
+  system = pkgs.stdenv.hostPlatform.system;
+  vgetPkgs = nixpkgs.legacyPackages.${system};
+  python = vgetPkgs.python312.withPackages (ps: [ ps.pip ]);
+  updateScript = vgetPkgs.writeShellApplication {
+    name = "vget-yt-dlp-update";
+    runtimeInputs = [
+      python
+      vgetPkgs.coreutils
+      vgetPkgs.findutils
+      vgetPkgs.systemd
+    ];
+    text = ''
+      dir=${lib.escapeShellArg cfg.autoUpdateYtDlp.dir}
+      parent=$(dirname -- "$dir")
+      mkdir -p -- "$parent"
+
+      staging=""
+      cleanup() {
+        if [ -n "$staging" ] && [ -d "$staging" ]; then
+          rm -rf -- "$staging"
+        fi
+      }
+      trap cleanup EXIT
+
+      staging=$(mktemp -d -- "$parent/.vget-yt-dlp-staging.XXXXXX")
+
+      export HOME=/tmp
+      export PIP_DISABLE_PIP_VERSION_CHECK=1
+      export SSL_CERT_FILE=${vgetPkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+      export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
+
+      if ! ${python}/bin/python -m pip install \
+          --no-deps --upgrade --no-compile --target "$staging" yt-dlp; then
+        echo "pip install of yt-dlp failed; leaving the existing overlay untouched" >&2
+        exit 1
+      fi
+
+      if [ ! -d "$staging/yt_dlp" ]; then
+        echo "pip install did not produce a yt_dlp package; leaving the existing overlay untouched" >&2
+        exit 1
+      fi
+
+      new_ver=$(PYTHONPATH="$staging" ${python}/bin/python -c 'import yt_dlp.version; print(yt_dlp.version.__version__)')
+      old_ver=""
+      if [ -d "$dir/yt_dlp" ]; then
+        old_ver=$(PYTHONPATH="$dir" ${python}/bin/python -c 'import yt_dlp.version; print(yt_dlp.version.__version__)' || true)
+      fi
+
+      if [ -n "$old_ver" ] && [ "$new_ver" = "$old_ver" ]; then
+        echo "yt-dlp $new_ver already active in $dir"
+        exit 0
+      fi
+
+      chmod -R a+rX "$staging"
+      find "$staging" -type d -exec chmod 0755 {} +
+
+      backup=""
+      if [ -e "$dir" ]; then
+        backup="''${dir}.bak.$$"
+        mv -- "$dir" "$backup"
+      fi
+      if ! mv -- "$staging" "$dir"; then
+        echo "failed to activate new yt-dlp overlay" >&2
+        if [ -n "$backup" ] && [ -e "$backup" ]; then
+          mv -- "$backup" "$dir"
+        fi
+        exit 1
+      fi
+      staging=""
+      trap - EXIT
+      if [ -n "$backup" ]; then
+        rm -rf -- "$backup"
+      fi
+      chmod 0755 "$dir"
+
+      echo "activated yt-dlp $new_ver in $dir (was ''${old_ver:-none})"
+      systemctl try-restart vget-backend.service
+    '';
+  };
 in
 {
   options.services.vget-backend = {
@@ -11,9 +94,14 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = mkBackend pkgs;
-      defaultText = lib.literalExpression "vget.packages.\${pkgs.system}.vget-backend";
-      description = "Backend package (Python env + ffmpeg + deno on PATH).";
+      default = self.packages.${pkgs.stdenv.hostPlatform.system}.vget-backend;
+      defaultText = lib.literalExpression "vget.packages.\${pkgs.stdenv.hostPlatform.system}.vget-backend";
+      description = ''
+        Backend package (Python env + ffmpeg + deno on PATH).
+        Defaults to VGet's flake package built from its pinned nixpkgs-unstable,
+        so yt-dlp stays current even when the consuming host tracks a stable
+        NixOS channel. Override this option to supply a different package.
+      '';
     };
 
     listenAddress = lib.mkOption {
@@ -141,6 +229,40 @@ in
       default = { };
       description = "Extra environment variables for the service.";
     };
+
+    autoUpdateYtDlp = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Install a newer yt-dlp from PyPI on a timer and point the backend at
+          it with VGET_YTDLP_DIR. The packaged nixpkgs-unstable yt-dlp remains
+          the fallback when the overlay directory is missing or incomplete.
+        '';
+      };
+
+      onCalendar = lib.mkOption {
+        type = lib.types.str;
+        default = "daily";
+        description = "systemd OnCalendar= schedule for the yt-dlp updater.";
+      };
+
+      randomizedDelaySec = lib.mkOption {
+        type = lib.types.str;
+        default = "30m";
+        description = "systemd RandomizedDelaySec= for the yt-dlp updater timer.";
+      };
+
+      dir = lib.mkOption {
+        type = lib.types.str;
+        default = "/var/lib/vget/yt-dlp";
+        description = ''
+          Directory that holds the pip --target yt-dlp overlay. Default sits
+          under the backend StateDirectory (/var/lib/vget). The updater writes
+          it as root with mode 0755 so the DynamicUser backend can read it.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -177,6 +299,8 @@ in
         # yt-dlp cache (challenge solver etc.) under the state dir.
         XDG_CACHE_HOME = "/var/lib/vget/cache";
         HOME = "/var/lib/vget";
+      } // lib.optionalAttrs cfg.autoUpdateYtDlp.enable {
+        VGET_YTDLP_DIR = cfg.autoUpdateYtDlp.dir;
       } // cfg.extraEnvironment;
 
       serviceConfig = {
@@ -213,8 +337,39 @@ in
         SystemCallArchitectures = "native";
         UMask = "0077";
         # Not set: MemoryDenyWriteExecute, because deno (V8) needs JIT memory.
+      } // lib.optionalAttrs cfg.autoUpdateYtDlp.enable {
+        # Overlay may live outside StateDirectory; keep it visible and read-only
+        # under ProtectSystem=strict.
+        ReadOnlyPaths = [ cfg.autoUpdateYtDlp.dir ];
       };
     };
+
+    systemd.services.vget-yt-dlp-update = lib.mkIf cfg.autoUpdateYtDlp.enable {
+      description = "Update the VGet yt-dlp overlay from PyPI";
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.getExe updateScript;
+        PrivateTmp = true;
+      };
+    };
+
+    systemd.timers.vget-yt-dlp-update = lib.mkIf cfg.autoUpdateYtDlp.enable {
+      description = "Daily VGet yt-dlp overlay update";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.autoUpdateYtDlp.onCalendar;
+        RandomizedDelaySec = cfg.autoUpdateYtDlp.randomizedDelaySec;
+        Persistent = true;
+      };
+    };
+
+    # Create the overlay dir before the backend starts so ReadOnlyPaths is valid
+    # even on the first boot, before the updater has installed yt-dlp.
+    systemd.tmpfiles.rules = lib.mkIf cfg.autoUpdateYtDlp.enable [
+      "d ${cfg.autoUpdateYtDlp.dir} 0755 root root -"
+    ];
 
     networking.firewall.allowedTCPPorts = lib.mkIf cfg.openFirewall [ cfg.port ];
   };

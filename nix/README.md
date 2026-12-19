@@ -23,6 +23,14 @@
     # environmentFile = "/etc/vget/backend.env";  # root-only, mode 0600
     jobTtlSeconds = 3600;
     maxWorkBytes = 8589934592;        # default 8 GiB cap on /var/lib/vget/work; 0 disables
+    # Daily PyPI yt-dlp overlay (defaults shown). Set enable = false to keep
+    # only the nixpkgs-unstable yt-dlp packaged with VGet.
+    autoUpdateYtDlp = {
+      enable = true;
+      onCalendar = "daily";
+      randomizedDelaySec = "30m";
+      dir = "/var/lib/vget/yt-dlp";
+    };
   };
 }
 ```
@@ -49,47 +57,63 @@ non-loopback `listenAddress`.
 - systemd service `vget-backend.service`, `DynamicUser=yes`, `StateDirectory=vget`
   (`/var/lib/vget`, mode 0700). Job files live in `/var/lib/vget/work`, the yt-dlp
   cache in `/var/lib/vget/cache`.
-- Runs the `vget-backend` package (`packages.default`), which puts ffmpeg and deno
-  on PATH. deno is the JavaScript runtime yt-dlp uses for YouTube.
+- Runs the `vget-backend` package (`packages.default` / `packages.vget-backend`),
+  built from VGet's pinned nixpkgs-unstable. That package puts ffmpeg and deno
+  on PATH. deno is the JavaScript runtime yt-dlp uses for YouTube. Override
+  `services.vget-backend.package` to supply a different build.
 - Sets `VGET_ROOT_PATH`, `VGET_DEV_AUTH_BYPASS` (default false), OIDC issuer /
   audience / allowed groups, TTL, max file size, the work-dir disk cap
   (`VGET_MAX_WORK_BYTES`, default 8 GiB), CORS.
 - Hardening: NoNewPrivileges, ProtectSystem=strict, ProtectHome, PrivateTmp,
   empty capability set, restricted address families. MemoryDenyWriteExecute is
   deliberately not set because deno's V8 needs JIT memory.
+- When `autoUpdateYtDlp.enable` is true (the default), sets `VGET_YTDLP_DIR` and
+  runs `vget-yt-dlp-update.timer` so a newer PyPI yt-dlp can overlay the
+  packaged one without a NixOS rebuild.
 
 ## Keeping yt-dlp current
 
-YouTube breaks old yt-dlp versions, so the backend needs regular updates.
+YouTube and other sites break old yt-dlp versions, so the backend needs regular
+updates. Two layers cover that:
 
-yt-dlp is taken from the flake's nixpkgs (nixpkgs-unstable), together with the
-other Python dependencies. To update:
+1. **Packaged baseline.** `services.vget-backend.package` defaults to VGet's
+   flake package, built from VGet's pinned nixpkgs-unstable. A host on
+   nixos-25.11 therefore still starts with the unstable yt-dlp that VGet ships,
+   and falls back to that copy whenever the overlay directory is missing or
+   incomplete. To move the baseline:
 
 ```
 nix flake update nixpkgs     # in the VGet repo, commit flake.lock
 # then rebuild/redeploy the host
 ```
 
-Tradeoff:
+2. **Daily PyPI overlay (default on).** `services.vget-backend.autoUpdateYtDlp`
+   installs a newer `yt-dlp` with VGet's nixpkgs-unstable Python/pip:
 
-- **nixpkgs yt-dlp (chosen).** Declarative, reproducible, rolls back with the
-  system, no network access at runtime, no writable code. nixpkgs-unstable
-  usually picks up yt-dlp releases within days. The cost: bumping nixpkgs also
-  moves Python, ffmpeg and deno, which can mean a bigger rebuild.
-- **Separate yt-dlp flake input** (e.g. `github:yt-dlp/yt-dlp`, `flake = false`)
-  built as a Python package. Lets yt-dlp move without moving the rest of
-  nixpkgs, at the cost of packaging it ourselves and tracking its build deps.
-  Worth doing if nixpkgs ever lags behind a YouTube breakage.
-- **Runtime self-update** (`yt-dlp -U`, or pip in a venv, as the test instance
-  does). Always newest, but mutates the service outside Nix, breaks rollback and
-  needs write access, so it does not fit a hardened DynamicUser service.
+```
+pip install --no-deps --upgrade --no-compile --target <staging> yt-dlp
+```
 
-A timer is not added: there is nothing to update at runtime in this model.
-If yt-dlp has to move alone, override the package:
+   `--no-deps` keeps native extras (`brotli`, `mutagen`, `certifi`, `curl-cffi`,
+   and the rest) on the Nix-provided packages. The updater swaps the overlay
+   into `autoUpdateYtDlp.dir` (default `/var/lib/vget/yt-dlp`, mode 0755) only
+   when `yt_dlp.version.__version__` changed, then `systemctl try-restart
+   vget-backend.service`. A pip failure leaves the previous overlay untouched
+   and does not restart the backend. The backend prepends `VGET_YTDLP_DIR` to
+   `sys.path` when that directory contains `yt_dlp`, logs the resolved version
+   and path at startup, and reports `"yt_dlp_version"` on `/healthz`.
+
+```
+curl -s http://127.0.0.1:8077/healthz
+# {"ok":true,"yt_dlp_version":"..."}
+```
+
+The packaged yt-dlp version is also available as
+`nix eval .#packages.x86_64-linux.default.yt-dlp-version`.
+
+If yt-dlp has to move alone without the timer, override the package on the host:
 
 ```nix
 services.vget-backend.package = pkgs.python312.pkgs.callPackage ... # or override
+services.vget-backend.autoUpdateYtDlp.enable = false;
 ```
-
-The package version is the yt-dlp version it bundles, so
-`nix eval .#packages.x86_64-linux.default.yt-dlp-version` shows it.
