@@ -1,0 +1,119 @@
+name: Build Android
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/**'
+      - '.github/workflows/build-android.yml'
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract app version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(awk '/^version:/{print $2; exit}' app/pubspec.yaml | cut -d+ -f1)"
+          if [ -z "$VERSION" ]; then
+            echo "Could not extract version from app/pubspec.yaml"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            EXPECTED="refs/tags/v${VERSION}"
+            if [ "$GITHUB_REF" != "$EXPECTED" ]; then
+              echo "Tag ${GITHUB_REF} does not match pubspec.yaml version ${EXPECTED}"
+              exit 1
+            fi
+          fi
+
+      - name: Require release signing secrets
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "${name} is required for ${GITHUB_EVENT_NAME} Android release builds"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Decode release keystore
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/vget-release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies and build Android release APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Package and verify vget-${{ steps.version.outputs.version }}-android.apk
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          APK_SRC="app/build/app/outputs/flutter-apk/app-release.apk"
+          APK_DST="vget-${VERSION}-android.apk"
+          test -f "$APK_SRC"
+          cp "$APK_SRC" "$APK_DST"
+          ls -lh "$APK_DST"
+          sha256sum "$APK_DST"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME/ANDROID_SDK_ROOT is not set"
+            exit 1
+          fi
+          APKSIGNER="$(find "${SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "Could not locate apksigner under ${SDK_ROOT}/build-tools/"
+            ls -la "${SDK_ROOT}/build-tools" || true
+            exit 1
+          fi
+          echo "Using ${APKSIGNER}"
+          "$APKSIGNER" verify --print-certs "$APK_DST"
+
+      - name: Upload vget-android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vget-android
+          path: vget-${{ steps.version.outputs.version }}-android.apk
+
+      - name: Remove temporary release keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/vget-release.p12"
